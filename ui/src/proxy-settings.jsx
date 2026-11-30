@@ -64,6 +64,7 @@ import {
   validateRouteHops,
 } from "./proxy-route.mjs";
 import { RelayHopField } from "./relay-hop-field";
+import { ProxyUplinkField } from "./proxy-uplink";
 import { ProxyYAMLInput } from "./proxy-yaml-input";
 import { LocalConfigImport } from "./local-config-import";
 import { getClientContext } from "./client-context.mjs";
@@ -1080,6 +1081,16 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
           <div key={i}>{line}</div>
         ))}
       </div>
+      <ProxyUplinkField
+        busy={busy}
+        vmRunning={Boolean(status.vm_running)}
+        onConfirm={onConfirm}
+        onChanged={async () => {
+          await reload();
+          await onApplied();
+        }}
+        onError={setError}
+      />
       <label>
         {tr("独立代理端口")}
         <input

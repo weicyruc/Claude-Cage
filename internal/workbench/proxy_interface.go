@@ -16,9 +16,22 @@ import (
 )
 
 var physicalProxyInterface = managedproxy.PhysicalInterface
+var proxyPreferredInterface = managedproxy.PreferredInterface
+var proxyPinnedInterface = managedproxy.PinnedInterface
+
 var proxyBindingMatches = managedproxy.BindingMatches
 var proxyInterfaceAvailable = managedproxy.InterfaceAvailable
 var proxyInterfaceCoreRunning = managedproxy.Running
+
+// proxyUplink is the interface the core must use: the one the user pinned in
+// proxy settings (checked, never replaced by another), else the automatic
+// physical uplink.
+func (s *Server) proxyUplink(ctx context.Context) (string, error) {
+	if pinned := proxyPreferredInterface(managedproxy.Dir(s.profile)); pinned != "" {
+		return proxyPinnedInterface(ctx, pinned)
+	}
+	return physicalProxyInterface(ctx)
+}
 
 type proxyInterfaceObservation struct {
 	name, configuration, jobID string
@@ -105,7 +118,7 @@ func (s *Server) observeProxyInterface(ctx context.Context) proxyInterfaceObserv
 			bound:                    bound,
 			stoppedCoreDeadInterface: true,
 		}
-		observed.name, observed.err = physicalProxyInterface(ctx)
+		observed.name, observed.err = s.proxyUplink(ctx)
 		if observed.err == nil && observed.bound == observed.name {
 			observed.bindingMatches = proxyBindingMatches(configPath, observed.name)
 		}
@@ -132,7 +145,7 @@ func (s *Server) observeProxyInterface(ctx context.Context) proxyInterfaceObserv
 			observed.stoppedCoreDeadInterface = running
 		}
 	}
-	observed.name, observed.err = physicalProxyInterface(ctx)
+	observed.name, observed.err = s.proxyUplink(ctx)
 	if observed.err == nil && observed.bindingErr == nil && observed.bound == observed.name {
 		observed.bindingMatches = proxyBindingMatches(configPath, observed.name)
 	}
@@ -239,7 +252,7 @@ func (s *Server) checkProxyInterfaceBindingName(ctx context.Context) (string, er
 	if err != nil {
 		return "", err
 	}
-	current, err := physicalProxyInterface(ctx)
+	current, err := s.proxyUplink(ctx)
 	if err != nil {
 		return "", err
 	}

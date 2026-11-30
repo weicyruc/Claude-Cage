@@ -190,6 +190,11 @@ export const backendMessageKeys = [
   "未找到可用的物理 IPv4 网卡。请连接以太网或 Wi-Fi；仅有虚拟网卡的 Windows 虚拟机和云主机暂不可用。Cage 外网保持关闭",
   "内置代理未就绪；外网保持关闭",
   "正在识别物理网卡并重新绑定代理…",
+  // Pinned proxy uplink (exit interface chosen in proxy settings)
+  "指定的出口网卡当前不可用（未连接、没有 IPv4 地址或不是物理网卡）；Cage 外网保持关闭，不会改用其他网卡。请连接该网卡，或在代理设置中改选出口网卡",
+  "出口网卡已更改，正在重新绑定代理并检查出口",
+  "当前系统不支持选择出口网卡",
+  "网卡名称无效",
   "这份配置已经更新或不在原位置，请点击“重新检测”后再导入",
   "请在这台电脑的 Cage 窗口中导入本机代理配置；其他连接可手动上传配置文件",
   // Local proxy discovery & Surge

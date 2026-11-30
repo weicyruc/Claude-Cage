@@ -518,6 +518,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/proxy/delay", s.proxyDelay)
 	mux.HandleFunc("GET /api/proxy/connections", s.proxyConnections)
 	mux.HandleFunc("GET /api/proxy/logs", s.proxyLogs)
+	mux.HandleFunc("GET /api/proxy/interfaces", s.proxyInterfaces)
+	mux.HandleFunc("POST /api/proxy/interface", s.proxySetInterface)
 	mux.HandleFunc("POST /api/proxy/{action}", s.proxyMutation)
 	mux.HandleFunc("POST /api/settings", s.saveSettings)
 	mux.HandleFunc("POST /api/restore", s.restore)

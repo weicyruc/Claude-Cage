@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -296,7 +297,8 @@ func (e *StaleInterfaceError) Error() string {
 // CheckInterfaceBinding verifies that the runtime config at configPath still
 // matches the host's current physical uplink and per-node host routes.
 func CheckInterfaceBinding(ctx context.Context, configPath string) error {
-	return checkInterfaceBindingWith(ctx, configPath, PhysicalInterface, BindingMatches)
+	uplink := func(ctx context.Context) (string, error) { return UplinkInterface(ctx, filepath.Dir(configPath)) }
+	return checkInterfaceBindingWith(ctx, configPath, uplink, BindingMatches)
 }
 
 func checkInterfaceBindingWith(

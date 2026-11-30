@@ -3521,5 +3521,16 @@
   "向上拆分": "Dividir hacia arriba",
   "向下拆分": "Dividir hacia abajo",
   "调整终端窗格宽度": "Ajustar el ancho de los terminales",
-  "调整终端窗格高度": "Ajustar la altura de los terminales"
+  "调整终端窗格高度": "Ajustar la altura de los terminales",
+  "切换出口网卡？": "¿Cambiar la interfaz de red de salida?",
+  "代理会重新绑定到新网卡并重新检查出口，期间网络短暂断开。": "El proxy se volverá a vincular a la nueva interfaz y se comprobará de nuevo la salida; la red se cortará un momento.",
+  "切换": "Cambiar",
+  "自动（当前：{0}）": "Automática (actual: {0})",
+  "自动（系统默认物理网卡）": "Automática (interfaz física predeterminada del sistema)",
+  "出口网卡": "Interfaz de salida",
+  "上游是软路由等会改写代理流量的网络时，可指定 Wi-Fi 等其他网卡作为代理出口。指定的网卡不可用时 Cage 保持断网，不会改用其他网卡。": "Si la red superior, como un router por software, reescribe el tráfico del proxy, puedes elegir otra interfaz, como Wi-Fi, como salida del proxy. Si la interfaz elegida no está disponible, Cage se queda sin red y no cambia a otra interfaz.",
+  "指定的出口网卡当前不可用（未连接、没有 IPv4 地址或不是物理网卡）；Cage 外网保持关闭，不会改用其他网卡。请连接该网卡，或在代理设置中改选出口网卡": "La interfaz de salida elegida no está disponible (sin conexión, sin dirección IPv4 o no es física); la red de Cage sigue cerrada y no se usará otra interfaz. Conecta esa interfaz o elige otra en los ajustes del proxy",
+  "出口网卡已更改，正在重新绑定代理并检查出口": "Interfaz de salida cambiada; volviendo a vincular el proxy y comprobando la salida",
+  "当前系统不支持选择出口网卡": "Este sistema no permite elegir la interfaz de salida",
+  "网卡名称无效": "Nombre de interfaz no válido"
 }

@@ -3521,5 +3521,16 @@
   "向上拆分": "U kala qaybi kor",
   "向下拆分": "U kala qaybi hoos",
   "调整终端窗格宽度": "Beddel ballaca qaybaha terminalka",
-  "调整终端窗格高度": "Beddel dhererka qaybaha terminalka"
+  "调整终端窗格高度": "Beddel dhererka qaybaha terminalka",
+  "切换出口网卡？": "Ma la beddelaa kaarka shabakadda ee bixitaanka?",
+  "代理会重新绑定到新网卡并重新检查出口，期间网络短暂断开。": "Proxy-ga waxaa lagu xiri doonaa kaarka cusub, bixitaankana dib ayaa loo hubin doonaa; shabakaddu waxay go'aysaa muddo gaaban.",
+  "切换": "Beddel",
+  "自动（当前：{0}）": "Toos (hadda: {0})",
+  "自动（系统默认物理网卡）": "Toos (kaarka jireed ee caadiga ah ee nidaamka)",
+  "出口网卡": "Kaarka bixitaanka",
+  "上游是软路由等会改写代理流量的网络时，可指定 Wi-Fi 等其他网卡作为代理出口。指定的网卡不可用时 Cage 保持断网，不会改用其他网卡。": "Haddii shabakadda sare, sida router software ah, ay beddesho taraafikada proxy-ga, waxaad dooran kartaa kaar kale sida Wi-Fi oo ah bixitaanka proxy-ga. Haddii kaarka la doortay aanu diyaar ahayn, Cage wuxuu ahaanayaa shabakad la'aan mana u wareegayo kaar kale.",
+  "指定的出口网卡当前不可用（未连接、没有 IPv4 地址或不是物理网卡）；Cage 外网保持关闭，不会改用其他网卡。请连接该网卡，或在代理设置中改选出口网卡": "Kaarka bixitaanka ee la doortay hadda lama heli karo (lama xirin, ma laha cinwaan IPv4 ama ma aha kaar jireed); shabakadda dibadda ee Cage way xirnaanaysaa lamana isticmaalayo kaar kale. Ku xir kaarkan ama dooro mid kale gudaha dejinta proxy-ga",
+  "出口网卡已更改，正在重新绑定代理并检查出口": "Kaarka bixitaanka waa la beddelay; proxy-ga dib ayaa loo xirayaa bixitaankana waa la hubinayaa",
+  "当前系统不支持选择出口网卡": "Nidaamkan kuma taageerayo doorashada kaarka bixitaanka",
+  "网卡名称无效": "Magaca kaarku ma saxna"
 }

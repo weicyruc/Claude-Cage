@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -27,8 +28,12 @@ func TestPreferredInterfaceRoundTrip(t *testing.T) {
 		t.Fatalf("got %q, want en1", got)
 	}
 	info, err := os.Stat(filepath.Join(dir, uplinkFile))
-	if err != nil || info.Mode().Perm()&0o077 != 0 {
-		t.Fatalf("preference file must be private: %v %v", info.Mode(), err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unix permission bits only; Windows reports 0666 for every regular file.
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("preference file must be private: %v", info.Mode())
 	}
 	if err := SetPreferredInterface(dir, ""); err != nil {
 		t.Fatal(err)

@@ -73,6 +73,7 @@ export function ProxyUplinkField({ busy, vmRunning, onConfirm, onChanged, onErro
     <label>
       {tr("出口网卡")}
       <InlineSelect
+        aria-label={tr("出口网卡")}
         value={info.preferred || ""}
         disabled={busy || saving}
         onValueChange={change}

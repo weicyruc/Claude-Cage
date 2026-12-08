@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -99,8 +98,9 @@ func (s *Server) changeProxyUplink(name string) error {
 		return nil
 	}
 	s.invalidateProxyBindingCheck()
-	if err := s.closeProxyGate("出口网卡已更改，正在重新绑定代理并检查出口"); err != nil && !errors.Is(err, context.Canceled) {
+	if err := s.closeProxyGate("出口网卡已更改，正在重新绑定代理并检查出口"); err != nil {
 		diagnostics.Log("warn", "proxy", "关闭外网放行失败："+err.Error())
+		return err
 	}
 	return s.rebindProxyInterface()
 }

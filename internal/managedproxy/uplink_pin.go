@@ -13,18 +13,26 @@ import (
 	"unicode"
 )
 
-// Uplink selection.
+// Uplink pinning on top of upstream's unified uplink ranking (uplink.go).
 //
-// By default the core binds to the host's preferred physical uplink
-// (PhysicalInterface: the default route's hardware port). A user can pin one
-// physical interface instead, for example Wi-Fi to a phone hotspot while the
-// wired port leads to a soft router whose own proxy rules would otherwise
-// re-route (or silently re-proxy) every connection of the core.
+// By default (no pin in uplink.json) the core binds to the host's preferred
+// physical uplink chosen by rankUplinks (PhysicalInterface: physical, IPv4,
+// default-routed, ordered by route cost). A user can pin one physical
+// interface instead, for example Wi-Fi to a phone hotspot while the wired port
+// leads to a soft router whose own proxy rules would otherwise re-route (or
+// silently re-proxy) every connection of the core.
 //
 // A pinned interface never falls back. When it is down, has no IPv4 address
 // or is no longer a physical port, the core is not (re)bound and Cage's
 // network stays closed until the interface returns or the user changes the
 // choice. Only the user can switch back to automatic selection.
+//
+// Interaction with per-node host routing (#1145 / route_interface.go):
+// Pinning replaces ONLY the choice of the default physical uplink (top-level
+// interface-name in the core config). Upstream's per-node interface-name
+// binding for direct proxy nodes whose server (literal IP or DoH-resolved
+// domain) routes via Tailscale or a directly attached private subnet keeps
+// its upstream behavior unchanged.
 
 const uplinkFile = "uplink.json"
 
@@ -89,11 +97,43 @@ func SetPreferredInterface(proxyDir, name string) error {
 	if !validInterfaceName(name) {
 		return errors.New("网卡名称无效")
 	}
-	if err := os.MkdirAll(proxyDir, 0700); err != nil {
-		return err
-	}
 	data, _ := json.Marshal(uplinkPreference{Interface: name})
 	return Write(path, data)
+}
+
+// rankUplinksWithPin applies an optional user pin on top of upstream's unified
+// rankUplinks ordering:
+//   - pinned == "": returns rankUplinks(candidates) unchanged (all physical,
+//     IPv4-capable, default-routed uplinks ordered by route cost, preserving
+//     upstream's multi-candidate fallback order).
+//   - pinned != "": accepts the pinned interface iff candidates contains a
+//     physical, IPv4-capable entry with that exact name. Routed is intentionally
+//     NOT required so a connected secondary physical interface (e.g. Wi-Fi to a
+//     hotspot while wired Ethernet holds the default route) can be pinned.
+//     Returns []string{pinned} alone when usable, or ErrUplinkUnavailable with
+//     no fallback when unavailable or virtual.
+func rankUplinksWithPin(candidates []uplink, pinned string) ([]string, error) {
+	if pinned == "" {
+		return rankUplinks(candidates), nil
+	}
+	for _, c := range candidates {
+		if c.Name == pinned && c.Physical && c.IPv4 {
+			return []string{pinned}, nil
+		}
+	}
+	return nil, uplinkUnavailableError{pinned}
+}
+
+func uplinksFromCandidates(list []UplinkCandidate) []uplink {
+	facts := make([]uplink, 0, len(list))
+	for _, c := range list {
+		facts = append(facts, uplink{
+			Name:     c.Name,
+			Physical: true,
+			IPv4:     c.Available,
+		})
+	}
+	return facts
 }
 
 // UplinkInterface is the interface the core must bind to for the profile
@@ -118,12 +158,11 @@ func PinnedInterface(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, c := range list {
-		if c.Name == name && c.Available {
-			return name, nil
-		}
+	ranked, err := rankUplinksWithPin(uplinksFromCandidates(list), name)
+	if err != nil {
+		return "", err
 	}
-	return "", uplinkUnavailableError{name}
+	return ranked[0], nil
 }
 
 // UplinkCandidates lists the host's physical interfaces (available or not)
@@ -204,6 +243,26 @@ func parseDarwinHardwarePorts(hardware string, available func(string) bool, ipv4
 		}
 		seen[name] = true
 		out = append(out, UplinkCandidate{Name: name, Label: port, IPv4: ipv4(name), Available: available(name)})
+	}
+	return out
+}
+
+// windowsUplinkCandidatesFromAdapters converts the Up physical/Hyper-V-twin
+// adapters accepted by windowsUplinkAdapters into UplinkCandidates. Kept
+// platform-independent so Windows candidate selection can be tested on any OS.
+func windowsUplinkCandidatesFromAdapters(adapters map[uint32]windowsPhysicalAdapter, ipv4 func(string) string) []UplinkCandidate {
+	indices := make([]uint32, 0, len(adapters))
+	for index := range adapters {
+		indices = append(indices, index)
+	}
+	sort.Slice(indices, func(i, j int) bool { return indices[i] < indices[j] })
+	out := make([]UplinkCandidate, 0, len(indices))
+	for _, index := range indices {
+		a := adapters[index]
+		if !validInterfaceName(a.name) {
+			continue
+		}
+		out = append(out, UplinkCandidate{Name: a.name, IPv4: ipv4(a.name), Available: true})
 	}
 	return out
 }

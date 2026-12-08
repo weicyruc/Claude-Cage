@@ -335,7 +335,9 @@ func (e *StaleInterfaceError) Error() string {
 }
 
 // CheckInterfaceBinding verifies that the runtime config at configPath still
-// matches the host's current physical uplink and per-node host routes.
+// matches the host's current physical uplink (the pinned interface when set in
+// uplink.json, otherwise automatic selection) and per-node host routes (#1145:
+// Tailscale and directly attached private-subnet nodes keep upstream routing).
 func CheckInterfaceBinding(ctx context.Context, configPath string) error {
 	uplink := func(ctx context.Context) (string, error) { return UplinkInterface(ctx, filepath.Dir(configPath)) }
 	return checkInterfaceBindingWith(ctx, configPath, uplink, BindingMatches)

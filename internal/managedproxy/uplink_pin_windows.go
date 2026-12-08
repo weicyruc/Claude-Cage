@@ -16,12 +16,5 @@ func windowsUplinkCandidates(ctx context.Context) ([]UplinkCandidate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("无法读取 Windows 物理网卡信息: %w", err)
 	}
-	out := make([]UplinkCandidate, 0, len(adapters))
-	for _, a := range adapters {
-		if !validInterfaceName(a.name) {
-			continue
-		}
-		out = append(out, UplinkCandidate{Name: a.name, IPv4: interfaceIPv4(a.name), Available: true})
-	}
-	return out, nil
+	return windowsUplinkCandidatesFromAdapters(adapters, interfaceIPv4), nil
 }

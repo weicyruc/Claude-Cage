@@ -161,3 +161,49 @@ func TestProxyInterfacesAPI(t *testing.T) {
 		t.Fatalf("automatic not restored: %q", got)
 	}
 }
+
+// If closing the egress gate fails while the VM is running, changeProxyUplink
+// keeps the newly saved preference and returns the error without rebinding the
+// core while the gate is still open.
+func TestChangeProxyUplinkStopsWhenGateCloseFails(t *testing.T) {
+	s, gate := interfaceMonitorServer(t)
+	grantTestGate(t, gate)
+	// Remove the gate control descriptor while keeping cage-running.json so
+	// s.vmRunning() stays true and s.closeProxyGate() fails to reach the gate.
+	entries, err := os.ReadDir(s.instanceDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == "cage-running.json" {
+			continue
+		}
+		_ = os.Remove(filepath.Join(s.instanceDir(), entry.Name()))
+	}
+	rebindCalled := false
+	prevValidate := validateProxyCore
+	t.Cleanup(func() { validateProxyCore = prevValidate })
+	validateProxyCore = func(context.Context, string, managedproxy.Store) error {
+		rebindCalled = true
+		return nil
+	}
+
+	err = s.changeProxyUplink("en1")
+	if err == nil {
+		t.Fatal("expected closeProxyGate failure to be returned")
+	}
+	if got := managedproxy.PreferredInterface(managedproxy.Dir(s.profile)); got != "en1" {
+		t.Fatalf("preference not saved before gate close error: got %q", got)
+	}
+	if rebindCalled || s.proxyNetworkLost || s.jobs.snapshot().Message != "" {
+		t.Fatalf("rebindProxyInterface must not run when closeProxyGate fails: rebindCalled=%v lost=%v msg=%q",
+			rebindCalled, s.proxyNetworkLost, s.jobs.snapshot().Message)
+	}
+	if gate.Status().Mode != cage.GateOpen {
+		t.Fatalf("fixture gate unexpectedly changed: %+v", gate.Status())
+	}
+	data, _ := os.ReadFile(filepath.Join(s.profile, "proxy", "config.yaml"))
+	if !strings.Contains(string(data), "interface-name: en0") {
+		t.Fatal("runtime config was rewritten despite gate close failure")
+	}
+}

@@ -18,10 +18,10 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/hostbridge"
-	"github.com/sylvinus/agent-vm/internal/usererror"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 //go:embed linux-app-desktop.sh
@@ -455,7 +455,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 		s.sharedDesktopClipboard(w, r, target.id)
 		return
 	case "input":
-		s.streamDesktopCommand(w, r, `exec env HOME="$HOME/.local/share/desktop-apps/`+target.id+`/input" /usr/local/bin/cage-native-input --relay`)
+		s.streamDesktopCommand(w, r, `exec env HOME="$HOME/.local/share/desktop-apps/`+target.id+`/input" /usr/local/libexec/native-input --relay`)
 		return
 	case "resize":
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)

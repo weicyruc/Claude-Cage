@@ -1,3 +1,4 @@
+import { DNSPreset, SettingsDNSCheck } from "./dns-preset";
 import { MobilePairSettings } from "./mobile-pair-settings";
 import { ArchivedSessions } from "./cli-sessions";
 import { Smartphone } from "lucide-react";
@@ -5,7 +6,7 @@ import { PasswordVaultSettings } from "./password-vault";
 import { KeyRound } from "lucide-react";
 import { InlineSelect } from "./inline-select";
 import { LanguageSettings } from "./language-settings";
-import { clientKeyboard, isRemoteClient, saveClientKeyboard } from "./client-context.mjs";
+import { clientKeyboard, getClientContext, isRemoteClient, saveClientKeyboard } from "./client-context.mjs";
 import { shortcut, usesControl } from "./platform.mjs";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -34,6 +35,7 @@ import { NotificationSettings } from "./notification-settings";
 import { ProxySettings } from "./proxy-settings";
 import { ExitPolicyFields } from "./exit-policy";
 import { canonicalExitPolicy } from "./safety-state.mjs";
+import { AgentAwakeSettings } from "./agent-awake-settings";
 import { EnvironmentVersions } from "./environment-versions";
 import { EnvironmentStorage } from "./environment-storage";
 import { EnvironmentCache } from "./environment-cache";
@@ -43,6 +45,49 @@ import { DiagnosticSettings } from "./diagnostics.jsx";
 import { AccountSettings } from "./account";
 import { AboutSettings } from "./about-settings";
 import { useTranslation } from "./interface-language.mjs";
+
+function ExitIPDetails({ location, checked, tr }) {
+  const { network, ip_classification: classification } = location;
+  const proxyLabel = {
+    VPN: "VPN",
+    TOR: "Tor",
+    DCH: tr("数据中心"),
+    RES: tr("住宅代理"),
+  }[classification?.proxy_type] ?? classification?.proxy_type;
+  const usageLabel = classification?.usage_type === "DCH"
+    ? tr("数据中心")
+    : classification?.usage_type;
+  const types = [...new Set([proxyLabel, usageLabel].filter(Boolean))].join(" · ");
+  const networkFields = [
+    network?.asn && `AS${network.asn}`,
+    network?.organization,
+    network?.isp !== network?.organization && network?.isp,
+  ].filter(Boolean);
+  const classificationFields = [
+    types || tr("未知"),
+    classification?.country_code,
+    classification?.asn && `AS${classification.asn}`,
+    classification?.organization,
+    classification?.isp !== classification?.organization && classification?.isp,
+    classification?.source,
+  ].filter(Boolean);
+  return (
+    <>
+      {networkFields.length > 0 && (
+        <small className="settings-exit-meta" title={network.source}>
+          {networkFields.join(" · ")}
+        </small>
+      )}
+      {checked && (
+        <small className="settings-exit-meta">
+          <span>{tr("IP 属性")}</span>
+          <span>{classificationFields.join(" · ")}</span>
+        </small>
+      )}
+    </>
+  );
+}
+
 const sectionGroups = [
   [
     ["account", "账户", UserRound],
@@ -86,6 +131,7 @@ export function SettingsPanel({
     [staticDraftOffer, setStaticDraftOffer] = useState(false),
     [jobId, setJobId] = useState(""),
     [submitting, setSubmitting] = useState(false);
+  const localMacVM = Boolean(status.local_vm_storage) && !isRemoteClient() && getClientContext().server_platform === "darwin";
   const changed =
     JSON.stringify({
       ...draft,
@@ -283,7 +329,7 @@ export function SettingsPanel({
         </nav>
       </aside>
       <div className="settings-main">
-        <div className={section === "archived-sessions" ? "settings-content settings-content--archives" : section === "account" ? "settings-content settings-content--account" : section === "mobile" ? "settings-content settings-content--remote" : "settings-content"} ref={contentRef}>
+        <div className={section === "archived-sessions" ? "settings-content settings-content--archives" : "settings-content"} ref={contentRef}>
           {section === "appearance" && <AppearanceSettings />}
           {section === "notifications" && <NotificationSettings />}
           {section === "about" && <AboutSettings />}
@@ -293,7 +339,7 @@ export function SettingsPanel({
           <fieldset className="settings-fields" disabled={busy && !(section === "project" && status.storage_recovery?.required)}>
             {section === "mobile" && (isRemoteClient()
               ? <section className="section-title"><h3>{tr("连接这台电脑")}</h3><p>{tr("请先切换到这台电脑的本机环境，再生成或管理手机配对码。")}</p></section>
-              : <MobilePairSettings relay={draft.mobile_relay ?? ""} savedRelay={current.mobile_relay ?? ""} onChange={value => update("mobile_relay",value)} onConfirm={onConfirm} />)}
+              : <MobilePairSettings onOpenWakeSettings={localMacVM ? () => setSection("project") : undefined} relay={draft.mobile_relay ?? ""} savedRelay={current.mobile_relay ?? ""} onChange={value => update("mobile_relay",value)} onConfirm={onConfirm} />)}
             {section === "network" && (
               <>
                 <ProxySettings
@@ -334,6 +380,13 @@ export function SettingsPanel({
                           </>
                         ) : tr("通过当前节点查询 IP 和位置")}
                       </small>
+                      {currentLoc && (
+                        <ExitIPDetails
+                          location={currentLoc}
+                          checked={Boolean(probe) && !probeFailed && !probing}
+                          tr={tr}
+                        />
+                      )}
                     </div>
                     <div className="settings-row-control">
                       <button
@@ -399,6 +452,7 @@ export function SettingsPanel({
                         spellCheck="false"
                       />
                     </label>
+                    <DNSPreset draft={draft} update={update} disabled={busy} />
                     <label>
                       {tr("备用加密 DNS（每行一个，最多 4 个）")}
                       <textarea
@@ -409,6 +463,9 @@ export function SettingsPanel({
                         placeholder="https://…/dns-query"
                       />
                     </label>
+                    <DNSPreset fallback draft={draft} update={update} disabled={busy} />
+                    <SettingsDNSCheck key={JSON.stringify([draft.dns_url, draft.dns_fallback_urls, draft.dns_public_fallback, draft.dns_bootstrap_urls, current.proxy_revision])}
+                        draft={draft} disabled={busy} />
                     <label>
                       {tr("节点域名解析（每行一个数字 IP 的 DoH，留空使用默认）")}
                       <textarea
@@ -724,18 +781,32 @@ export function SettingsPanel({
                 </div>
                 <h4>{tr("键盘习惯")}</h4>
                 <div className="choice-list choice-list--grid">
-                  {[
-                    [
-                      "mac",
-                      "Mac 快捷键",
-                      "使用 ⌘ 操作网页和编辑器。Linux 客机使用对应的 Ctrl 快捷键。",
-                    ],
-                    [
-                      "native",
-                      "客机原生快捷键",
-                      "按客机系统的习惯使用 Control、Command 和其他组合键。",
-                    ],
-                  ].map(([value, title, help]) => (
+                  {(usesControl
+                    ? [
+                        [
+                          "native",
+                          "客机原生快捷键",
+                          "按客机系统的习惯使用 Control、Command 和其他组合键。",
+                        ],
+                        [
+                          "mac",
+                          "Mac 快捷键",
+                          "使用 ⌘ 操作网页和编辑器。Linux 客机使用对应的 Ctrl 快捷键。",
+                        ],
+                      ]
+                    : [
+                        [
+                          "mac",
+                          "Mac 快捷键",
+                          "使用 ⌘ 操作网页和编辑器。Linux 客机使用对应的 Ctrl 快捷键。",
+                        ],
+                        [
+                          "native",
+                          "客机原生快捷键",
+                          "按客机系统的习惯使用 Control、Command 和其他组合键。",
+                        ],
+                      ]
+                  ).map(([value, title, help]) => (
                     <label
                       className={`choice ${(isRemoteClient() ? localKeyboard : draft.keyboard) === value ? "checked" : ""}`}
                       key={value}
@@ -795,11 +866,13 @@ export function SettingsPanel({
                     <FolderOpen size={18} className="settings-row-icon" />
                   </div>
                 </div>
+                {localMacVM && <AgentAwakeSettings />}
                 {status.local_vm_storage && !isRemoteClient() && <EnvironmentStorage status={status} onConfirm={onConfirm} />}
                 {!status.storage_recovery?.required && <EnvironmentVersions status={status} onConfirm={onConfirm} />}
                 {!status.storage_recovery?.required && <EnvironmentCache status={status} onConfirm={onConfirm} />}
                 {(!status.storage_recovery?.required || (status.local_vm_storage && !isRemoteClient())) && (
                   <EnvironmentDeviceReset
+                    key={getClientContext().connection_id}
                     status={status}
                     onConfirm={onConfirm}
                     onOpenProxy={() => setSection("network")}

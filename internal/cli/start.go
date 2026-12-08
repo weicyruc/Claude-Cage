@@ -13,18 +13,18 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/env"
-	"github.com/sylvinus/agent-vm/internal/guard"
-	"github.com/sylvinus/agent-vm/internal/host"
-	"github.com/sylvinus/agent-vm/internal/hostimage"
-	"github.com/sylvinus/agent-vm/internal/mounts"
-	"github.com/sylvinus/agent-vm/internal/netguard"
-	"github.com/sylvinus/agent-vm/internal/paths"
-	"github.com/sylvinus/agent-vm/internal/runscript"
-	"github.com/sylvinus/agent-vm/internal/state"
-	"github.com/sylvinus/agent-vm/internal/vm"
-	"github.com/sylvinus/agent-vm/internal/vmname"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/env"
+	"github.com/Lee-xeo/Claude-Cage/internal/guard"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/hostimage"
+	"github.com/Lee-xeo/Claude-Cage/internal/mounts"
+	"github.com/Lee-xeo/Claude-Cage/internal/netguard"
+	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/runscript"
+	"github.com/Lee-xeo/Claude-Cage/internal/state"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
+	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 )
 
 var errStop = errors.New("stop")
@@ -583,6 +583,10 @@ func (s *start) boot() error {
 	var log bytes.Buffer
 	if err := s.startVM(s.ctx, b, s.name, &log); err != nil {
 		ha := paths.Host(filepath.Join(LimaHome(s.state), s.name, "ha.stderr.log"))
+		if errors.Is(err, vm.ErrStartPending) {
+			s.warnf("VM '%s': %v. Wait for the current start, then retry.\nFull log: %s", s.name, err, ha)
+			return errStop
+		}
 		s.warnf("Error: Failed to start VM '%s'.\n--- Lima's output ---\n%s%v\nFull log: %s", s.name, log.String(), err, ha)
 		host.WindowsStartHint(s.io.Stderr, ha)
 		return errStop
@@ -620,13 +624,16 @@ func (s *start) afterBoot(isNew, wasRunning, wantWritable bool) error {
 		}
 		payload = strings.TrimRight(env.Payload(s.state.Path("env"), s.dir), "\n")
 	}
-	probe := s.probe(payload, guestEnv, guestRuntime)
+	want := fmt.Sprint(wantWritable)
+	probe, err := s.verifyShare(payload, guestEnv, guestRuntime, want)
+	if err != nil {
+		return err
+	}
 	if o.Scratch && probe.writable != "true" {
 		s.warnf("Error: %s is not writable in VM '%s'.", s.dir, s.name)
 		return errStop
 	}
 	inst, _ := s.get(s.name)
-	want := fmt.Sprint(wantWritable)
 	if !o.Scratch && (probe.writable != want || !wantWritable && inst != nil && !allReadOnly(inst)) {
 		switch {
 		case probe.writable == "lost":
@@ -657,16 +664,14 @@ func (s *start) afterBoot(isNew, wasRunning, wantWritable bool) error {
 		if err := s.applyShares(wantWritable); err != nil {
 			return err
 		}
-		if err := s.beforeBoot(); err != nil {
+		if err := s.boot(); err != nil {
 			return err
 		}
-		b, _ := s.backend()
-		if err := s.startVM(s.ctx, b, s.name, io.Discard); err != nil {
-			s.warnf("Error: VM '%s' did not come back up after changing the project mount.", s.name)
-			return errStop
+		probe, err = s.verifyShare(payload, guestEnv, guestRuntime, want)
+		if err != nil {
+			return err
 		}
-		s.recordPolicy()
-		if probe = s.probe(payload, guestEnv, guestRuntime); probe.writable != want {
+		if probe.writable != want {
 			switch {
 			case probe.writable == "lost":
 				s.warnf("Error: the project share did not mount in VM '%s':\n  %s\nLima's log: %s", s.name, s.dir, filepath.Join(LimaHome(s.state), s.name, "ha.stderr.log"))

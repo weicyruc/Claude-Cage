@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/exitpolicy"
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
 func TestAccountRouteRequiresBothGateAndNodeEvidence(t *testing.T) {
@@ -37,13 +37,23 @@ func TestAccountRouteRequiresBothGateAndNodeEvidence(t *testing.T) {
 	if verified != 0 {
 		t.Fatal("closed gate sent probes")
 	}
+	ready := func(expected int) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodHead, "/ready", nil))
+		if w.Code != expected {
+			t.Fatalf("account node readiness is %d, want %d", w.Code, expected)
+		}
+	}
+	ready(http.StatusForbidden)
 	fixtureGrant(t, g)
+	ready(http.StatusNoContent)
 	permit, err := h.check(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	accepted = false
 	h.checked = time.Now().Add(-time.Minute)
+	ready(http.StatusForbidden)
 	reject()
 	select {
 	case <-permit.Done():

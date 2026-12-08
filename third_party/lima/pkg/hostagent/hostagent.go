@@ -536,6 +536,11 @@ func (a *HostAgent) startRoutinesAndWait(ctx context.Context, errCh <-chan error
 	ctxHA, cancelHA := context.WithCancel(ctx)
 	go func() {
 		haErr := a.startHostAgentRoutines(ctxHA)
+		if haErr != nil && ctxHA.Err() != nil {
+			// Shutting down ended the routines: the VM is not running.
+			logrus.WithError(haErr).Info("The host agent routines ended with the shutdown")
+			return
+		}
 		a.emitStatusUpdate(ctx, func(st *events.Status) {
 			st.SSHLocalPort = a.sshLocalPort
 			st.PortForward = nil
@@ -622,7 +627,12 @@ func (a *HostAgent) startHostAgentRoutines(ctx context.Context) error {
 		essentialRequirements = a.essentialWinRequirements()
 	}
 
-	if err := a.waitForRequirements("essential", essentialRequirements); err != nil {
+	if err := a.waitForRequirements(ctx, "essential", essentialRequirements); err != nil {
+		if ctx.Err() != nil {
+			// Shutting down: the guest is powering off, and the clean-ups
+			// for mounts and forwards set up from here on would never run.
+			return err
+		}
 		errs = append(errs, err)
 	}
 
@@ -718,7 +728,7 @@ ln -sf "${SSH_AUTH_SOCK}" /run/host-services/ssh-auth.sock`
 		optionalRequirements = a.optionalWinRequirements()
 	}
 
-	if err := a.waitForRequirements("optional", optionalRequirements); err != nil {
+	if err := a.waitForRequirements(ctx, "optional", optionalRequirements); err != nil {
 		errs = append(errs, err)
 	}
 	if hasGuestAgentDaemon {
@@ -855,6 +865,11 @@ func (a *HostAgent) watchGuestAgentEvents(ctx context.Context) {
 		return err
 	})
 
+	const (
+		minRetryBackoff = 2 * time.Second
+		maxRetryBackoff = 10 * time.Second
+	)
+	retryBackoff := minRetryBackoff
 	for {
 		client := a.getClient()
 		if client == nil || !isGuestAgentSocketAccessible(ctx, client) {
@@ -864,10 +879,14 @@ func (a *HostAgent) watchGuestAgentEvents(ctx context.Context) {
 		}
 		client, err := a.getOrCreateClient(ctx)
 		if err == nil {
+			started := time.Now()
 			if err := a.processGuestAgentEvents(ctx, client); err != nil {
 				if !errors.Is(err, context.Canceled) {
 					logrus.WithError(err).Warn("guest agent events closed unexpectedly")
 				}
+			}
+			if time.Since(started) >= 5*time.Second {
+				retryBackoff = minRetryBackoff
 			}
 		} else {
 			if !strings.Contains(err.Error(), context.Canceled.Error()) {
@@ -877,8 +896,9 @@ func (a *HostAgent) watchGuestAgentEvents(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(10 * time.Second):
+		case <-time.After(retryBackoff):
 		}
+		retryBackoff = min(retryBackoff*2, maxRetryBackoff)
 	}
 }
 

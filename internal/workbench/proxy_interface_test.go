@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/guestprofile"
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
 func interfaceMonitorServer(t *testing.T) (*Server, *cage.EgressGate) {
@@ -666,5 +666,31 @@ func TestEnsureProxyInterfaceRebindIsSharedAndDetachedFromRequest(t *testing.T) 
 	}
 	if err := s.ensureProxyInterfaceBeforeUse(context.Background()); err != nil || restarts.Load() != 1 {
 		t.Fatalf("rebound core restarted again: err=%v restarts=%d", err, restarts.Load())
+	}
+}
+
+func TestSettingsProbeHTTPReportsTimeoutWithoutClosingGrant(t *testing.T) {
+	s, gate := grantedToolUpdateServer(t)
+	s.setJobForTest(Job{})
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := gate.Status()
+	s.publishGate(before)
+	prevPhysical, prevProbe := physicalProxyInterface, probeEnvironmentLocation
+	t.Cleanup(func() { physicalProxyInterface, probeEnvironmentLocation = prevPhysical, prevProbe })
+	physicalProxyInterface = func(context.Context) (string, error) { return "en0", nil }
+	probeEnvironmentLocation = func(context.Context, cage.Config, Preferences) (Location, error) {
+		return Location{}, cage.ErrExitProbeTimeout
+	}
+	body, err := json.Marshal(settingsView(cfg, s.preferences))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := request(s, "POST", "/api/settings/probe", s.origin, string(body), true)
+	after := gate.Status()
+	if w.Code != 400 || !strings.Contains(w.Body.String(), transientExitProbeMessage) || after.Epoch != before.Epoch || !after.Until.Equal(before.Until) {
+		t.Fatalf("probe response %d %s, gate %s -> %s", w.Code, w.Body.String(), before.Mode, after.Mode)
 	}
 }

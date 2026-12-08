@@ -69,6 +69,7 @@ Var ExistingInstall
 Var DesktopShortcutControl
 Var StartMenuShortcutsControl
 Var InstallationMutex
+Var FolderInstallationMutex
 Var TransactionRecord
 Var InstallPhase
 Var InstallOutcome
@@ -81,14 +82,23 @@ Var BusyImage
 !include "CageInstallerLanguageSelection.nsh"
 
 Function WriteInstallDiagnostic
-  ${If} $DiagnosticFile != ""
-    Push $2
-    Push $3
+  Push $2
+  Push $3
+  Push $4
+  StrCpy $4 $DiagnosticFile
+  ; /S and /UPDATE have no installer window. Without /DIAGNOSTICS=, still
+  ; leave this same one-line record under TEMP. An interactive install stays
+  ; quiet unless that option was passed.
+  ${If} $4 == ""
+  ${AndIf} ${Silent}
+    StrCpy $4 "$TEMP\Cage-setup-diagnostics.json"
+  ${EndIf}
+  ${If} $4 != ""
     StrCpy $3 0
     IfErrors 0 +2
       StrCpy $3 1
     ClearErrors
-    FileOpen $2 "$DiagnosticFile" w
+    FileOpen $2 "$4" w
     ${IfNot} ${Errors}
       FileWrite $2 '{"phase":"$InstallPhase","status":"$InstallOutcome","helperExit":"$HelperExit"}$\r$\n'
       FileClose $2
@@ -98,9 +108,10 @@ Function WriteInstallDiagnostic
     ${Else}
       ClearErrors
     ${EndIf}
-    Pop $3
-    Pop $2
   ${EndIf}
+  Pop $4
+  Pop $3
+  Pop $2
 FunctionEnd
 
 !macro InstallPhase NAME
@@ -172,16 +183,59 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-Function .onGUIEnd
+!macro RequireFullLanguagePowerShell
+  ; installation-files.ps1 needs .NET calls and Add-Type. A WDAC or AppLocker
+  ; policy that locks PowerShell to ConstrainedLanguage stops it before it runs.
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$ExecutionContext.SessionState.LanguageMode"'
+  Pop $0
+  Pop $1
+  StrCpy $1 $1 12
+  ${If} $0 == 0
+  ${AndIf} $1 != "FullLanguage"
+    SetErrorLevel 2
+    ; The status line shows one line and cuts this text short.
+    MessageBox MB_ICONSTOP "$(CageSetupPowerShellPolicy)" /SD IDOK
+    Abort "$(CageSetupPowerShellPolicy)"
+  ${EndIf}
+!macroend
+
+!macro AcquireFolderInstallationMutex
+  ; Cage's launch guard checks this lock for its own folder only, so an
+  ; installer another account runs for its folder does not keep Cage closed.
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation lock-key -Target "$INSTDIR"'
+  Pop $0
+  Pop $1
+  StrLen $2 $1
+  ${If} $0 != 0
+  ${OrIf} $2 != 64
+    SetErrorLevel 2
+    Abort "$(CageSetupDetail0)"
+  ${EndIf}
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\Cage.Installation-$1") p.r0'
+  ${If} $0 == 0
+    SetErrorLevel 2
+    Abort "$(CageSetupDetail0)"
+  ${EndIf}
+  StrCpy $FolderInstallationMutex $0
+!macroend
+
+!macro ReleaseInstallationMutexes
+  ${If} $FolderInstallationMutex != ""
+    System::Call 'kernel32::CloseHandle(p $FolderInstallationMutex)'
+    StrCpy $FolderInstallationMutex ""
+  ${EndIf}
   ${If} $InstallationMutex != ""
     System::Call 'kernel32::CloseHandle(p $InstallationMutex)'
+    StrCpy $InstallationMutex ""
   ${EndIf}
+!macroend
+
+Function .onGUIEnd
+  !insertmacro ReleaseInstallationMutexes
 FunctionEnd
 
 Function un.onGUIEnd
-  ${If} $InstallationMutex != ""
-    System::Call 'kernel32::CloseHandle(p $InstallationMutex)'
-  ${EndIf}
+  !insertmacro ReleaseInstallationMutexes
 FunctionEnd
 
 Function LoadShortcutOptions
@@ -234,6 +288,8 @@ Function ShortcutOptionsLeave
   ${NSD_GetState} $StartMenuShortcutsControl $StartMenuShortcuts
 FunctionEnd
 
+!include "CageInstallerDirectory.nsh"
+
 Function SetDefaultInstallDirectory
   ${If} $CageInstallDirectory != ""
     StrCpy $INSTDIR $CageInstallDirectory
@@ -247,7 +303,7 @@ Function SetDefaultInstallDirectory
   ${EndIf}
   System::Call 'kernel32::GetDriveTypeW(w "D:\") i .r0'
   ${If} $0 == 3
-    StrCpy $INSTDIR "D:\Cage"
+    !insertmacro PreferWritableInstallParent "D:\" "D:\Cage"
   ${EndIf}
 FunctionEnd
 
@@ -384,6 +440,27 @@ Function CheckDestination
     ClearErrors
 FunctionEnd
 
+; Only discard the staged payload once the helper confirms rollback is complete.
+; Preserve both exit codes and the first failure's diagnostic on a double failure.
+Function FinishCancelledUpgrade
+  StrCpy $2 ""
+  ${If} $DiagnosticFile != ""
+    StrCpy $2 '-Diagnostics "$DiagnosticFile.complete.json"'
+  ${EndIf}
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $2'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+  ${OrIf} ${FileExists} "$TransactionRecord"
+    DetailPrint "$1"
+    StrCpy $HelperExit "$HelperExit/complete:$0"
+    !insertmacro InstallPhase "completing_cancelled_upgrade"
+    SetErrorLevel 2
+    Abort "$(CageSetupDetail12)"
+  ${EndIf}
+  RMDir /r "$StageDir"
+FunctionEnd
+
 Function RestorePreservedFiles
   nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation restore -Target "$BackupDir" -Source "$StageDir" -Receipt "$TransactionRecord" $DiagnosticArguments'
   Pop $0
@@ -414,26 +491,70 @@ FunctionEnd
 Section "Cage" Main
   !insertmacro InstallPhase "acquiring_installation_lock"
   !insertmacro AcquireInstallationMutex
+  !insertmacro InstallPhase "checking_powershell_language"
+  !insertmacro RequireFullLanguagePowerShell
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File /oname=installation-files.ps1 "installation-files.ps1"
+  File /oname=verified-file-deletion.cs "verified-file-deletion.cs"
+  ; PowerShell 5.1 Add-Type must not resolve NSIS's native System.dll as a
+  ; managed compiler reference from the plugin working directory.
+  SetOutPath "$TEMP"
   StrCpy $TransactionRecord "$INSTDIR.cage-installation.json"
   ${If} ${FileExists} "$TransactionRecord"
-    SetErrorLevel 2
-    Abort "$(CageSetupDetail5)"
+    !insertmacro InstallPhase "recovering_previous_installation"
+    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation recover-rollback -Target "$INSTDIR" $DiagnosticArguments'
+    Pop $0
+    Pop $1
+    StrCpy $HelperExit $0
+    Call WriteInstallDiagnostic
+    ${If} $0 != 0
+      DetailPrint "$1"
+      SetErrorLevel 2
+      Abort "$(CageSetupDetail5)"
+    ${EndIf}
   ${EndIf}
   !insertmacro InstallPhase "checking_destination"
   Call CheckDestination
   ${GetParent} "$INSTDIR" $0
-  CreateDirectory "$0"
-  GetTempFileName $StageDir "$0"
-  Delete "$StageDir"
-  CreateDirectory "$StageDir"
-  !insertmacro InstallPhase "unpacking_application"
-  SetOutPath "$StageDir"
+  !insertmacro InstallPhase "creating_staging_directory"
+  CreateDirectory "$0\"
+  !insertmacro CreateCageStage "$0\" $StageDir
+  ${If} $StageDir == ""
+    StrCpy $HelperExit "cannot_create_staging_directory"
+    SetErrorLevel 2
+    Abort "$(CageSetupStage)"
+  ${EndIf}
   ClearErrors
+  SetOutPath "$StageDir"
+  ${If} ${Errors}
+    RMDir "$StageDir"
+    StrCpy $HelperExit "cannot_enter_staging_directory"
+    SetErrorLevel 2
+    Abort "$(CageSetupStage)"
+  ${EndIf}
+  ; File returns EXEC_ERROR when it cannot create or decompress a payload
+  ; file, and the section stops before the next instruction. A check after
+  ; File /r never runs for that abort, which is why the record stayed on
+  ; unpacking_application with an empty helperExit (#488). Mark the step
+  ; first so .onInstFailed can write it. WriteUninstaller only sets the
+  ; error flag and continues, so its check is separate and does run.
+  StrCpy $HelperExit "unpack_files"
+  !insertmacro InstallPhase "unpacking_application"
 !ifdef NSIS_WIN32_MAKENSIS
   File /r "${APP_DIR}\*"
 !else
   File /r "${APP_DIR}/*"
 !endif
+  ${If} ${Errors}
+    SetOutPath "$TEMP"
+    RMDir /r "$StageDir"
+    SetErrorLevel 2
+    Abort "$(CageSetupUnpack)"
+  ${EndIf}
+  ClearErrors
+  StrCpy $HelperExit "write_uninstaller"
+  !insertmacro InstallPhase "writing_uninstaller"
   WriteUninstaller "$StageDir\Uninstall.exe"
   ${If} ${Errors}
     SetOutPath "$TEMP"
@@ -441,6 +562,7 @@ Section "Cage" Main
     SetErrorLevel 2
     Abort "$(CageSetupUnpack)"
   ${EndIf}
+  StrCpy $HelperExit ""
 
   ; Install the bundled offline runtime only when WebView2 is absent.
   !insertmacro InstallPhase "detecting_webview_runtime"
@@ -473,13 +595,9 @@ Section "Cage" Main
     GetTempFileName $BackupDir "$0"
     Delete "$BackupDir"
   ${EndIf}
-  InitPluginsDir
-  SetOutPath "$PLUGINSDIR"
-  File /oname=installation-files.ps1 "installation-files.ps1"
-  File /oname=verified-file-deletion.cs "verified-file-deletion.cs"
-  ; PowerShell 5.1 Add-Type must not resolve NSIS's native System.dll as a
-  ; managed compiler reference from the plugin working directory.
-  SetOutPath "$TEMP"
+  ; Taken before the second probe below, so a Cage opened after it exits at
+  ; launch and one opened earlier is still found by that probe.
+  !insertmacro AcquireFolderInstallationMutex
   DetailPrint "$(CageSetupDetail6)"
   !insertmacro InstallPhase "preparing_file_transaction"
   ; CageData is the default storage of a packaged Windows installation. It
@@ -504,10 +622,7 @@ Section "Cage" Main
     ${If} $BusyImage != ""
       StrCpy $HelperExit "application_file_in_use"
       Call WriteInstallDiagnostic
-      nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
-      Pop $0
-      Pop $1
-      RMDir /r "$StageDir"
+      Call FinishCancelledUpgrade
       SetErrorLevel 2
       Abort "$(CageSetupStop)"
     ${EndIf}
@@ -521,10 +636,7 @@ Section "Cage" Main
     Call WriteInstallDiagnostic
     ${If} $0 != 0
       DetailPrint "$1"
-      nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
-      Pop $0
-      Pop $1
-      RMDir /r "$StageDir"
+      Call FinishCancelledUpgrade
       SetErrorLevel 2
       Abort "$(CageSetupBusyFiles)"
     ${EndIf}
@@ -660,8 +772,7 @@ Section "Cage" Main
   !insertmacro InstallPhase "completed"
   ; Release before the finish page: its Run option and the new shortcuts start
   ; Cage, whose launch guard treats a held installation mutex as busy.
-  System::Call 'kernel32::CloseHandle(p $InstallationMutex)'
-  StrCpy $InstallationMutex ""
+  !insertmacro ReleaseInstallationMutexes
   SetErrorLevel 0
 SectionEnd
 
@@ -712,6 +823,9 @@ Section "Uninstall"
   ; PowerShell 5.1 Add-Type must not resolve NSIS's native System.dll as a
   ; managed compiler reference from the plugin working directory.
   SetOutPath "$TEMP"
+  !insertmacro UninstallPhase "checking_powershell_language"
+  !insertmacro RequireFullLanguagePowerShell
+  !insertmacro AcquireFolderInstallationMutex
   !insertmacro UninstallPhase "removing_owned_files"
   nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation uninstall -Target "$INSTDIR" -Manifest "$PLUGINSDIR\install-files.json" $DiagnosticArguments'
   Pop $0

@@ -92,17 +92,17 @@ func selectPhysicalInterface(route, hardware, nwi string, usable map[string]bool
 	if strings.TrimSpace(nwi) == "" {
 		return "", errors.New("无法读取系统网络状态，请检查主机网络或重启 Cage 后重试")
 	}
-	physical := map[string]bool{}
+	candidates := map[string]*uplink{}
 	for _, line := range strings.Split(hardware, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 && fields[0] == "Device:" && usable[fields[1]] && !isVirtualMACInterface(fields[1]) {
-			physical[fields[1]] = true
+		if len(fields) == 2 && fields[0] == "Device:" {
+			candidates[fields[1]] = &uplink{Name: fields[1], Physical: !isVirtualMACInterface(fields[1]), IPv4: usable[fields[1]]}
 		}
 	}
 	// scutil lists interfaces in network priority order. Only its reachable
 	// IPv4 section is relevant to the proxy's IPv4 infrastructure transport.
-	inIPv4, candidate := false, ""
-	reachable := []string{}
+	inIPv4, listed := false, ""
+	position := uint64(0)
 	for _, line := range strings.Split(nwi, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "IPv4 network interface information") {
@@ -115,34 +115,34 @@ func selectPhysicalInterface(route, hardware, nwi string, usable map[string]bool
 		}
 		fields := strings.Fields(line)
 		if len(fields) >= 3 && fields[1] == ":" && fields[2] == "flags" {
-			candidate = fields[0]
+			listed = fields[0]
 		}
-		if strings.HasPrefix(line, "reach") && strings.Contains(line, "(Reachable)") && physical[candidate] {
-			reachable = append(reachable, candidate)
+		if c := candidates[listed]; c != nil && !c.Routed && strings.HasPrefix(line, "reach") && strings.Contains(line, "(Reachable)") {
+			position++
+			c.Routed, c.Metric = true, position
 		}
 	}
+	// The interface of the default route comes before the priority order.
 	for _, line := range strings.Split(route, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && fields[0] == "interface:" {
-			for _, name := range reachable {
-				if fields[1] == name {
-					return name, nil
-				}
+			if c := candidates[fields[1]]; c != nil {
+				c.Metric = 0
 			}
 		}
 	}
-	if len(reachable) > 0 {
-		return reachable[0], nil
+	if name, ok := bestUplink(candidates); ok {
+		return name, nil
 	}
 	return "", errors.New("未找到可用的物理 IPv4 网卡；Cage 外网保持关闭，请连接网络后重试")
 }
 
 // BindInterface changes only the core's host transport. MATCH routing and
 // proxy credentials remain intact; this does not create a guest direct route.
-// Direct proxy nodes whose literal server IP is routed via Tailscale or a
-// directly attached private subnet on another host interface get a per-node
-// interface-name so they follow the host's route to that node while DNS and
-// public proxy nodes remain pinned to the physical uplink.
+// Direct proxy nodes whose server (literal IP or resolved hostname) is routed
+// via Tailscale or a directly attached private subnet on another host interface
+// get a per-node interface-name so they follow the host's route to that node
+// while DNS and public proxy nodes remain pinned to the physical uplink.
 func BindInterface(data []byte, name string) ([]byte, error) {
 	if name == "" {
 		return nil, errors.New("缺少物理网卡，不能启动代理")
@@ -156,12 +156,25 @@ func BindInterface(data []byte, name string) ([]byte, error) {
 	// This pass writes the runtime copy of every node, so nodes imported by
 	// earlier versions also get their SSH host key algorithms here.
 	var resolver *nodeInterfaceResolver
+	dnsConfig := extractNodeDNSConfigFromMap(config)
 	if nodes, ok := config["proxies"].([]any); ok {
+		directServers := make([]string, 0, len(nodes))
+		for _, item := range nodes {
+			if node, ok := item.(map[string]any); ok {
+				dialerProxy, _ := node["dialer-proxy"].(string)
+				if strings.TrimSpace(dialerProxy) == "" {
+					if server, _ := node["server"].(string); server != "" {
+						directServers = append(directServers, server)
+					}
+				}
+			}
+		}
+		prefetchNodeHosts(directServers, name, dnsConfig, &resolver, true)
 		for _, item := range nodes {
 			if node, ok := item.(map[string]any); ok {
 				server, _ := node["server"].(string)
 				dialerProxy, _ := node["dialer-proxy"].(string)
-				if routed := resolveNodeInterface(server, dialerProxy, name, &resolver); routed != "" {
+				if routed, _ := resolveNodeInterface(server, dialerProxy, name, dnsConfig, &resolver, true); routed != "" {
 					node["interface-name"] = routed
 				} else if _, bound := node["interface-name"]; bound {
 					node["interface-name"] = name
@@ -187,7 +200,13 @@ func (f *routeField) UnmarshalYAML(node *yaml.Node) error {
 
 type runtimeBindings struct {
 	Interface string `yaml:"interface-name"`
-	Proxies   []struct {
+	IPv6      bool   `yaml:"ipv6"`
+	DNS       struct {
+		DefaultNameserver           []string            `yaml:"default-nameserver"`
+		ProxyServerNameserver       []string            `yaml:"proxy-server-nameserver"`
+		ProxyServerNameserverPolicy map[string][]string `yaml:"proxy-server-nameserver-policy"`
+	} `yaml:"dns"`
+	Proxies []struct {
 		Server      string     `yaml:"server"`
 		DialerProxy routeField `yaml:"dialer-proxy"`
 		Interface   routeField `yaml:"interface-name"`
@@ -232,15 +251,36 @@ func BindingMatches(path, physical string) bool {
 		return false
 	}
 	local := newLocalServers()
-	var resolver *nodeInterfaceResolver
+	directServers := make([]string, 0, len(config.Proxies))
 	for _, proxy := range config.Proxies {
 		if proxy.DialerProxy.invalid || proxy.Interface.invalid || local.contains(proxy.Server) {
 			return false
 		}
-		want := resolveNodeInterface(proxy.Server, proxy.DialerProxy.value, physical, &resolver)
+		if strings.TrimSpace(proxy.DialerProxy.value) == "" {
+			directServers = append(directServers, proxy.Server)
+		}
+	}
+	var resolver *nodeInterfaceResolver
+	dnsConfig := newNodeDNSConfig(
+		config.IPv6,
+		config.DNS.ProxyServerNameserver,
+		config.DNS.DefaultNameserver,
+		config.DNS.ProxyServerNameserverPolicy,
+	)
+	prefetchNodeHosts(directServers, physical, dnsConfig, &resolver, false)
+	for _, proxy := range config.Proxies {
+		want, inconclusive := resolveNodeInterface(proxy.Server, proxy.DialerProxy.value, physical, dnsConfig, &resolver, false)
 		have := proxy.Interface.value
 		if have == physical {
 			have = ""
+		}
+		if inconclusive {
+			// Preserve an existing binding across transient DNS failures as long
+			// as any non-physical bound interface is still an active candidate.
+			if have != "" && (resolver == nil || !resolver.hasActiveCandidateInterface(have, physical)) {
+				return false
+			}
+			continue
 		}
 		if have != want {
 			return false

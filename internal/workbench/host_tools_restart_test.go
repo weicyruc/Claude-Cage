@@ -11,14 +11,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/sylvinus/agent-vm/internal/hostbridge"
 )
 
 // The test binary doubles as a plugin program: with TEST_PLUGIN_SERVE set it
 // serves one MCP tool reporting its arguments and process, after an
 // optional start-up delay.
 func TestMain(m *testing.M) {
+	if out := os.Getenv("TEST_CODEX_ENV_OUT"); out != "" {
+		runTestCodexEnvHelper(out)
+		return
+	}
 	if os.Getenv("TEST_PLUGIN_SERVE") != "" {
 		if delay, err := time.ParseDuration(os.Getenv("TEST_PLUGIN_DELAY")); err == nil {
 			time.Sleep(delay)

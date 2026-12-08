@@ -32,9 +32,23 @@ printf 'Source: claude-cage\nSection: devel\nPriority: optional\nMaintainer: Cag
 dependencies=$(cd "$stage" && dpkg-shlibdeps -O usr/lib/claude-cage/cage-desktop | sed -n 's/^shlibs:Depends=//p')
 [[ -n "$dependencies" ]] || { echo 'Cannot determine native dependencies.' >&2; exit 1; }
 rm -rf "$stage/debian"
+# Debian Policy 5.6.20: regular files and symlinks round up to whole KiB each
+# (hard links once, symlinks not followed); other payload objects count 1 KiB.
+installed_size=$(cd "$stage" && find . -path ./DEBIAN -prune -o -printf '%D:%i %n %y %s\n' |
+  awk '
+    $3 == "f" || $3 == "l" {
+      if ($2 > 1 && seen[$1]++) next
+      kib += int(($4 + 1023) / 1024)
+      next
+    }
+    { kib++ }
+    END { printf "%.0f\n", kib }
+  ')
+[[ "$installed_size" =~ ^[1-9][0-9]*$ ]] || { echo 'Cannot determine installed size.' >&2; exit 1; }
 cat > "$stage/DEBIAN/control" <<EOF
 Package: claude-cage
 Version: $deb_version
+Installed-Size: $installed_size
 Section: devel
 Priority: optional
 Architecture: amd64
@@ -51,6 +65,7 @@ EOF
 chmod -R u+rwX,go+rX,go-w "$stage"
 deb="$output/Cage-$version-linux-amd64.deb"
 dpkg-deb --root-owner-group --build "$stage" "$deb"
-cp _output/linux-deps/mihomo-v1.19.33-source.tar.gz "$output/"
-(cd "$output" && sha256sum "$(basename "$deb")" mihomo-v1.19.33-source.tar.gz > SHA256SUMS)
+core_source="mihomo-$(node scripts/proxy-core.mjs get version)-source.tar.gz"
+cp "_output/linux-deps/$core_source" "$output/"
+(cd "$output" && sha256sum "$(basename "$deb")" "$core_source" > SHA256SUMS)
 printf 'Packaged: %s\n' "$deb"

@@ -11,11 +11,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/paths"
-	"github.com/sylvinus/agent-vm/internal/state"
-	"github.com/sylvinus/agent-vm/internal/ui"
-	"github.com/sylvinus/agent-vm/internal/vm"
-	"github.com/sylvinus/agent-vm/internal/vmname"
+	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/state"
+	"github.com/Lee-xeo/Claude-Cage/internal/ui"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
+	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 )
 
 // session is what runs in the VM once it is up: an agent, a shell, a
@@ -56,7 +56,7 @@ func endedBySignal(parent context.Context) (ctx context.Context, stop func()) {
 // (SIGTERM, SIGHUP) ends the command and still deletes. --scratch: see
 // scratch. tty is whether the command asks for a terminal: see resourceOut.
 func (e *app) inVM(ctx context.Context, opts VMOpts, tty bool, fn session) int {
-	dir, err := vmname.AbsDir("")
+	dir, err := vmname.AbsDir(e.vmDir)
 	if err != nil {
 		fmt.Fprintf(e.io.Stderr, "Error: %v\n", err)
 		return 1

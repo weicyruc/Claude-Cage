@@ -135,7 +135,9 @@ function Invoke-InIsolatedTestTemp {
     param([Parameter(Mandatory)][scriptblock]$Checks)
     # Windows' default temp is inside AppData, which must remain protected
     # against project sharing. Put test projects in the runner's own temp.
-    $directory = Join-Path (Get-WindowsWorkbenchTestBase) ('cage-go-tests-' + [guid]::NewGuid().ToString('N'))
+    # Keep the name short: Lima's socket paths under a test's temp directory
+    # must fit in 107 characters, as they do under /tmp on Linux and macOS.
+    $directory = Join-Path (Get-WindowsWorkbenchTestBase) ('gt-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Path $directory | Out-Null
     $savedTemp = $env:TEMP; $savedTmp = $env:TMP
     try {
@@ -325,6 +327,32 @@ function Get-BuildCommand {
     if (-not $Optional) { throw "Missing build tool: $($Names -join ' or ')" }
 }
 
+function Get-NodeCopyPreflightError {
+    param([string]$Node, [string]$Version, [long]$ExitCode, [string]$Directory)
+    if ($ExitCode -eq 0) { return $null }
+    $status = '0x{0:X8}' -f ($ExitCode -band 0xFFFFFFFFL)
+    $message = "Node.js $Version ($Node) failed the license-copy preflight in '$Directory' with exit code $status, before the QEMU build."
+    if ($status -eq '0xC0000409') {
+        return "$message This Node.js build crashed during fs.cpSync. Install the latest Node.js 24 patch release, put it first on PATH, and rerun. See docs/windows.md#windows-源码构建."
+    }
+    return "$message See the collector output above for the copy error."
+}
+
+# Runs the license collector's first copies with the selected Node in the build's
+# own output tree, so a Node that crashes there fails in seconds, not after QEMU.
+function Assert-NodeFileCopy {
+    param([string]$Node, [string]$Repository, [string]$Directory)
+    $version = (& $Node '--version' | Select-Object -Last 1)
+    $savedNative = $PSNativeCommandUseErrorActionPreference
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        & $Node (Join-Path $Repository 'scripts/collect-app-licenses.mjs') '--preflight' $Directory
+        $exitCode = $LASTEXITCODE
+    } finally { $PSNativeCommandUseErrorActionPreference = $savedNative }
+    $failure = Get-NodeCopyPreflightError $Node $version $exitCode $Directory
+    if ($failure) { throw $failure }
+}
+
 function Get-WindowsRepositoryLinks {
     param([Parameter(Mandatory)][string]$Repository)
     $Repository = [IO.Path]::GetFullPath($Repository).TrimEnd('\', '/')
@@ -392,6 +420,22 @@ function Publish-WindowsCacheFile {
     catch [IO.IOException] { if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw } }
 }
 
+function Resolve-GitHubMirrorUrl {
+    param([string]$Uri, [string]$Mirror = $env:CAGE_GITHUB_MIRROR)
+    # Same rule as resolveArtifactURL in fetch-build-artifact.mjs; callers still
+    # verify the pinned checksum, so the mirror only changes where bytes come from.
+    $parsed = [Uri]$Uri
+    if ($parsed.Scheme -ne 'https') { throw 'Build downloads must use HTTPS.' }
+    $prefix = "$Mirror".Trim()
+    if (-not $prefix -or $parsed.Host -notin @('github.com', 'raw.githubusercontent.com')) { return $Uri }
+    $mirrorUri = $null
+    if (-not [Uri]::TryCreate($prefix, [UriKind]::Absolute, [ref]$mirrorUri) -or $mirrorUri.Scheme -ne 'https' -or
+        $mirrorUri.UserInfo -or $mirrorUri.Query -or $mirrorUri.Fragment) {
+        throw 'CAGE_GITHUB_MIRROR must be an HTTPS URL without credentials, query, or fragment.'
+    }
+    return $prefix.TrimEnd('/') + '/' + $Uri
+}
+
 function Get-VerifiedDependency {
     param($Dependency, [string]$Cache)
     if ($Dependency.url -notlike 'https://*') { throw 'Build dependencies must use HTTPS.' }
@@ -412,12 +456,13 @@ function Get-VerifiedDependency {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         New-Item -ItemType Directory -Path $Cache -Force | Out-Null
         $partial = "$path.partial-$([guid]::NewGuid().ToString('N'))"
+        $downloadUrl = Resolve-GitHubMirrorUrl $Dependency.url
         try {
             # Release hosts and CDNs drop connections now and then. Retry the
             # transfer; the checksum below still decides what is accepted.
             for ($attempt = 1; ; $attempt++) {
                 try {
-                    Invoke-WebRequest -Uri $Dependency.url -OutFile $partial -TimeoutSec 900 -MaximumRedirection 5
+                    Invoke-WebRequest -Uri $downloadUrl -OutFile $partial -TimeoutSec 900 -MaximumRedirection 5
                     break
                 } catch {
                     if ($attempt -ge 4) { throw }
@@ -457,9 +502,10 @@ function Expand-BuildArchive {
 function Save-ReleaseSourceTar {
     param([string]$Uri, [string]$Tar)
     if ($Uri -notlike 'https://*') { throw 'Source archive downloads must use HTTPS.' }
+    $downloadUrl = Resolve-GitHubMirrorUrl $Uri
     $gzip = "$Tar.gz"
     try {
-        Invoke-WebRequest -Uri $Uri -OutFile $gzip -TimeoutSec 120 -MaximumRedirection 5 -ErrorAction Stop
+        Invoke-WebRequest -Uri $downloadUrl -OutFile $gzip -TimeoutSec 120 -MaximumRedirection 5 -ErrorAction Stop
     } catch {
         Write-Warning "Release source download failed. Falling back to Git: $($_.Exception.Message)"
         return $false
@@ -519,7 +565,8 @@ function Get-WindowsCompilerPreflightError {
     param([string]$LogPath, [int]$ExitCode, [string]$MsysDirectory, [string]$SystemDirectory, [bool]$SystemZlib)
     $message = "The MSYS2 UCRT64 compiler preflight failed with exit code $ExitCode."
     # The compiler may print local paths or flags. Only echo our own status line.
-    $last = Get-Content -LiteralPath $LogPath -Tail 1
+    $tail = @(Get-Content -LiteralPath $LogPath -Tail 2)
+    $last = $tail | Select-Object -Last 1
     if ($last -cmatch '^Preflight: (CC|CXX) (compile/link|run) (could not start|exited with -?\d+ \(0x[0-9A-F]{8}\))\.$') {
         $message += " $last"
     }
@@ -529,6 +576,9 @@ function Get-WindowsCompilerPreflightError {
         $message += "`nCheck whether the compiler tools load zlib1.dll from $SystemDirectory. Clear CC and CXX to use the default -B prefix, or set `$env:CC = 'gcc -B$bin' and `$env:CXX = 'g++ -B$bin'."
     } elseif ($loader) {
         $message += "`nCheck the UCRT64 tools and their DLLs. Windows reports a missing DLL as 0xC0000135 and a missing entry point as 0xC0000139."
+    } elseif ($tail.Count -eq 1 -and $last -cmatch '^Preflight: (CC|CXX) compile/link exited with 1 \(0x00000001\)\.$') {
+        $lookup = if ($Matches[1] -eq 'CC') { 'gcc -print-prog-name=cc1' } else { 'g++ -print-prog-name=cc1plus' }
+        $message += "`nThe driver reported only exit code 1. With the default UCRT64 toolchain, use '$lookup' to locate the compiler front end and run it directly to read its Windows exit code."
     }
     return $message + "`nCompiler log: $LogPath`nSee docs/windows.md#windows-源码构建."
 }

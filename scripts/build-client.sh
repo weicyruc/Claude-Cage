@@ -23,6 +23,8 @@ destination="$output_root/build-$(date +%Y%m%d-%H%M%S)-$suffix"
 
 if [[ "$platform" == macos ]]; then
   source scripts/macos-build-env.sh
+  # npm ci reads ui/package-lock.json only when the UI is built (#1443).
+  [[ "$skip_ui" == true ]] || macos_check_node
   macos_prepare_caches
   macos_check_toolchain
 fi
@@ -37,7 +39,7 @@ go list -deps ./cmd/cage-client > "$stage/dependencies.txt"
 if grep -Eq 'internal/limaembed|github.com/lima-vm/lima/v2|github.com/Code-Hex/vz' "$stage/dependencies.txt"; then
   echo 'The client unexpectedly depends on a virtual machine runtime; build stopped.' >&2; exit 1
 fi
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/sylvinus/agent-vm/internal/version.Version=$version" -o "$stage/cage" ./cmd/cage-client
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/Lee-xeo/Claude-Cage/internal/version.Version=$version" -o "$stage/cage" ./cmd/cage-client
 "$stage/cage" verify-web-assets
 mkdir -p "$stage/result"
 
